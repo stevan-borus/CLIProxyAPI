@@ -201,10 +201,34 @@ func loadModelsFromBytes(data []byte, source string) error {
 		return fmt.Errorf("%s: validate models catalog: %w", source, err)
 	}
 
+	parsed.addClaude56Models()
 	modelsCatalogStore.mu.Lock()
 	modelsCatalogStore.data = &parsed
 	modelsCatalogStore.mu.Unlock()
 	return nil
+}
+
+// Until the catalog lists Claude 5.6, use each family's 5.5 capabilities
+// with the real 5.6 ID. Never replace a definition supplied by the catalog.
+func (data *staticModelsJSON) addClaude56Models() {
+	byID := make(map[string]*ModelInfo, len(data.Claude))
+	for _, model := range data.Claude {
+		byID[model.ID] = model
+	}
+	for _, family := range []struct{ base, id, name string }{
+		{"claude-opus-5-5", "claude-opus-5-6", "Claude Opus 5.6"},
+		{"claude-sonnet-5-5", "claude-sonnet-5-6", "Claude Sonnet 5.6"},
+	} {
+		base := byID[family.base]
+		if base == nil || byID[family.id] != nil {
+			continue
+		}
+		model := cloneModelInfo(base)
+		model.ID = family.id
+		model.DisplayName = family.name
+		model.Created = 0
+		data.Claude = append(data.Claude, model)
+	}
 }
 
 func getModels() *staticModelsJSON {
