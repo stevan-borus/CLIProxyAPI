@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -201,10 +202,40 @@ func loadModelsFromBytes(data []byte, source string) error {
 		return fmt.Errorf("%s: validate models catalog: %w", source, err)
 	}
 
+	parsed.addClaude56Models()
 	modelsCatalogStore.mu.Lock()
 	modelsCatalogStore.data = &parsed
 	modelsCatalogStore.mu.Unlock()
 	return nil
+}
+
+// Use provisional 5.5-family capabilities only until the catalog supplies
+// each 5.6 definition. A refresh can omit older models entirely.
+func (data *staticModelsJSON) addClaude56Models() {
+	for _, model := range []struct {
+		id, name, disableType string
+	}{
+		{"claude-opus-5-6", "Claude Opus 5.6", ""},
+		{"claude-sonnet-5-6", "Claude Sonnet 5.6", "between_tools"},
+	} {
+		if slices.ContainsFunc(data.Claude, func(m *ModelInfo) bool { return m.ID == model.id }) {
+			continue
+		}
+		data.Claude = append(data.Claude, &ModelInfo{
+			ID: model.id, DisplayName: model.name,
+			Object: "model", OwnedBy: "anthropic", Type: "claude",
+			ContextLength: 1000000, MaxCompletionTokens: 128000,
+			SupportedInputModalities:  []string{"text", "image"},
+			SupportedOutputModalities: []string{"text"},
+			NativeCapabilities:        &NativeCapabilities{WebSearch: new(true)},
+			Thinking: &ThinkingSupport{
+				ZeroAllowed:    model.disableType != "",
+				DisableType:    model.disableType,
+				DynamicAllowed: true,
+				Levels:         []string{"low", "medium", "high", "xhigh", "max"},
+			},
+		})
+	}
 }
 
 func getModels() *staticModelsJSON {

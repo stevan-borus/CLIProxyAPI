@@ -462,3 +462,41 @@ func TestGetDevinModelsFallback(t *testing.T) {
 		t.Errorf("info.DisplayName = %q, want SWE-2", info.DisplayName)
 	}
 }
+
+func TestClaude56Models(t *testing.T) {
+	for _, id := range []string{"claude-opus-5-6", "claude-sonnet-5-6"} {
+		model := LookupStaticModelInfoByChannel(id, "claude")
+		if model == nil || model.Type != "claude" || model.OwnedBy != "anthropic" {
+			t.Errorf("%s missing from Claude provider models", id)
+		}
+		if info := LookupStaticModelInfo(id); info == nil || info.ID != id || info.Thinking == nil {
+			t.Errorf("%s missing static thinking metadata", id)
+		}
+	}
+}
+
+func TestClaude56ModelsAfterRefresh(t *testing.T) {
+	old := getModels()
+	t.Cleanup(func() {
+		modelsCatalogStore.mu.Lock()
+		modelsCatalogStore.data = old
+		modelsCatalogStore.mu.Unlock()
+	})
+
+	const catalog = `{"claude":[
+		{"id":"claude-sonnet-5-5"},
+		{"id":"claude-sonnet-5-6","display_name":"Upstream Sonnet"}
+	]}`
+	if _, err := publishCatalogBytes([]byte(catalog)); err != nil {
+		t.Fatal(err)
+	}
+	if model := LookupStaticModelInfo("claude-opus-5-6"); model == nil || model.DisplayName != "Claude Opus 5.6" {
+		t.Error("catalog refresh dropped the Opus 5.6 fallback")
+	}
+	if model := LookupStaticModelInfo("claude-sonnet-5-6"); model == nil || model.DisplayName != "Upstream Sonnet" {
+		t.Error("catalog refresh ignored the upstream Sonnet 5.6 definition")
+	}
+	if got := len(GetClaudeModels()); got != 3 {
+		t.Errorf("got %d Claude models, want 3 unique entries", got)
+	}
+}
