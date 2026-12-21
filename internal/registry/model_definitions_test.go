@@ -484,7 +484,6 @@ func TestClaude56ModelsAfterRefresh(t *testing.T) {
 	})
 
 	const catalog = `{"claude":[
-		{"id":"claude-opus-5-5"},
 		{"id":"claude-sonnet-5-5"},
 		{"id":"claude-sonnet-5-6","display_name":"Upstream Sonnet"}
 	]}`
@@ -497,7 +496,7 @@ func TestClaude56ModelsAfterRefresh(t *testing.T) {
 	if model := LookupStaticModelInfo("claude-sonnet-5-6"); model == nil || model.DisplayName != "Upstream Sonnet" {
 		t.Error("catalog refresh ignored the upstream Sonnet 5.6 definition")
 	}
-	if got := len(GetClaudeModels()); got != 4 {
-		t.Errorf("got %d Claude models, want 4 unique entries", got)
+	if got := len(GetClaudeModels()); got != 3 {
+		t.Errorf("got %d Claude models, want 3 unique entries", got)
 	}
 }

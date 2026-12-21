@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -208,26 +209,32 @@ func loadModelsFromBytes(data []byte, source string) error {
 	return nil
 }
 
-// Until the catalog lists Claude 5.6, use each family's 5.5 capabilities
-// with the real 5.6 ID. Never replace a definition supplied by the catalog.
+// Use provisional 5.5-family capabilities only until the catalog supplies
+// each 5.6 definition. A refresh can omit older models entirely.
 func (data *staticModelsJSON) addClaude56Models() {
-	byID := make(map[string]*ModelInfo, len(data.Claude))
-	for _, model := range data.Claude {
-		byID[model.ID] = model
-	}
-	for _, family := range []struct{ base, id, name string }{
-		{"claude-opus-5-5", "claude-opus-5-6", "Claude Opus 5.6"},
-		{"claude-sonnet-5-5", "claude-sonnet-5-6", "Claude Sonnet 5.6"},
+	for _, model := range []struct {
+		id, name, disableType string
+	}{
+		{"claude-opus-5-6", "Claude Opus 5.6", ""},
+		{"claude-sonnet-5-6", "Claude Sonnet 5.6", "between_tools"},
 	} {
-		base := byID[family.base]
-		if base == nil || byID[family.id] != nil {
+		if slices.ContainsFunc(data.Claude, func(m *ModelInfo) bool { return m.ID == model.id }) {
 			continue
 		}
-		model := cloneModelInfo(base)
-		model.ID = family.id
-		model.DisplayName = family.name
-		model.Created = 0
-		data.Claude = append(data.Claude, model)
+		data.Claude = append(data.Claude, &ModelInfo{
+			ID: model.id, DisplayName: model.name,
+			Object: "model", OwnedBy: "anthropic", Type: "claude",
+			ContextLength: 1000000, MaxCompletionTokens: 128000,
+			SupportedInputModalities:  []string{"text", "image"},
+			SupportedOutputModalities: []string{"text"},
+			NativeCapabilities:        &NativeCapabilities{WebSearch: new(true)},
+			Thinking: &ThinkingSupport{
+				ZeroAllowed:    model.disableType != "",
+				DisableType:    model.disableType,
+				DynamicAllowed: true,
+				Levels:         []string{"low", "medium", "high", "xhigh", "max"},
+			},
+		})
 	}
 }
 
