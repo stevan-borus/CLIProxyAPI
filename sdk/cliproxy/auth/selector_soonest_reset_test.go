@@ -2,10 +2,13 @@ package auth
 
 import (
 	"context"
+	"net/http"
 	"strconv"
 	"testing"
 	"time"
 
+	internallogging "github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 )
 
@@ -407,5 +410,98 @@ func TestSoonestResetSelectorPick_CodexResetAfterSecondsWithoutObservedAtIsUnkno
 
 	if got := pickSoonestReset(t, "codex", "", noObservedAt, known); got.ID != "z" {
 		t.Fatalf("Pick() auth.ID = %q, want %q", got.ID, "z")
+	}
+}
+
+func TestSoonestResetSelectorPick_RefusesUnboundAntigravityKeepalive(t *testing.T) {
+	t.Parallel()
+
+	opts := cliproxyexecutor.Options{
+		OriginalRequest: []byte(`{"request":{"sessionId":"never-bound","labels":{"prompt_cache_keep_alive":"true"},"contents":[{"role":"user","parts":[{"text":"."}]}]}}`),
+	}
+	auths := []*Auth{{ID: "a", Provider: "antigravity", Status: StatusActive}}
+
+	got, err := (&SoonestResetSelector{}).Pick(context.Background(), "antigravity", "gemini-4-carbon-high", opts, auths)
+	if got != nil || !isUnboundKeepaliveError(err) {
+		t.Fatalf("Pick() = (%v, %v), want unbound keepalive error", got, err)
+	}
+}
+
+func TestSoonestResetManagerRoutesOnObservedResponseHeaders(t *testing.T) {
+	const model = "claude-soonest-reset-observed"
+	now := time.Now()
+	resets := map[string]time.Time{
+		"soonest-observed-a": now.Add(5 * 24 * time.Hour),
+		"soonest-observed-b": now.Add(2 * 24 * time.Hour),
+		"soonest-observed-c": now.Add(24 * time.Hour),
+	}
+
+	selectors := map[string]func() Selector{
+		"bare": func() Selector { return &SoonestResetSelector{} },
+		"session affinity": func() Selector {
+			return NewSessionAffinitySelectorWithConfig(SessionAffinityConfig{
+				Fallback: &SoonestResetSelector{},
+				TTL:      time.Hour,
+				RebindOn: SessionAffinityRebindOnQuota,
+			})
+		},
+	}
+	for name, newSelector := range selectors {
+		t.Run(name, func(t *testing.T) {
+			selector := newSelector()
+			if stoppable, ok := selector.(StoppableSelector); ok {
+				t.Cleanup(stoppable.Stop)
+			}
+			manager := NewManager(nil, selector, nil)
+			manager.RegisterExecutor(schedulerTestExecutor{provider: "claude"})
+			for id := range resets {
+				if _, errRegister := manager.Register(context.Background(), &Auth{ID: id, Provider: "claude", Status: StatusActive}); errRegister != nil {
+					t.Fatalf("Register(%s) error = %v", id, errRegister)
+				}
+				registry.GetGlobalRegistry().RegisterClient(id, "claude", []*registry.ModelInfo{{ID: model}})
+				t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(id) })
+			}
+
+			pick := func(session string) string {
+				t.Helper()
+				selected, errSelect := manager.SelectAuth(context.Background(), "claude", model, cliproxyexecutor.Options{
+					Headers:  http.Header{"X-Session-Id": []string{session}},
+					Metadata: map[string]any{},
+				})
+				if errSelect != nil {
+					t.Fatalf("SelectAuth() error = %v", errSelect)
+				}
+				return selected.ID
+			}
+			observe := func(id string, success bool, status string) {
+				t.Helper()
+				ctx := internallogging.WithResponseHeadersHolder(context.Background())
+				internallogging.SetResponseHeaders(ctx, http.Header{
+					"Anthropic-Ratelimit-Unified-Status":   []string{status},
+					"Anthropic-Ratelimit-Unified-7d-Reset": []string{soonestResetUnix(resets[id])},
+				})
+				result := Result{AuthID: id, Provider: "claude", Model: model, Success: success}
+				if !success {
+					retryAfter := time.Until(resets[id])
+					result.Error = &Error{HTTPStatus: http.StatusTooManyRequests, Message: "weekly limit reached"}
+					result.RetryAfter = &retryAfter
+				}
+				manager.MarkResult(ctx, result)
+			}
+
+			if got := pick("before"); got != "soonest-observed-a" {
+				t.Fatalf("pick without observations = %q, want lowest ID", got)
+			}
+			for id := range resets {
+				observe(id, true, "allowed")
+			}
+			if got := pick("observed"); got != "soonest-observed-c" {
+				t.Fatalf("pick after observations = %q, want soonest weekly reset", got)
+			}
+			observe("soonest-observed-c", false, "rejected")
+			if got := pick("cooling"); got != "soonest-observed-b" {
+				t.Fatalf("pick while soonest cools down = %q, want next soonest", got)
+			}
+		})
 	}
 }

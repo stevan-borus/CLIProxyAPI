@@ -17,7 +17,9 @@ type SoonestResetSelector struct{}
 
 // Pick selects the available auth whose long quota window resets soonest.
 func (s *SoonestResetSelector) Pick(ctx context.Context, provider, model string, opts cliproxyexecutor.Options, auths []*Auth) (*Auth, error) {
-	_ = opts
+	if isAntigravityPromptCacheKeepalive(provider, auths, opts) {
+		return nil, unboundKeepaliveError()
+	}
 	now := time.Now()
 	available, err := getSelectorAvailableAuths(ctx, auths, provider, model, now)
 	if err != nil {
